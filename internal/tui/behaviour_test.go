@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,11 @@ func apply(t *testing.T, m Model, msg tea.Msg, depth int) Model {
 	return m
 }
 
+// cmdTimeout is how long runCmd waits for a command. Commands that take
+// longer (spinner ticks, cursor blinks) are dropped; integration tests
+// raise it for real network round trips.
+var cmdTimeout = 30 * time.Millisecond
+
 func runCmd(cmd tea.Cmd) []tea.Msg {
 	if cmd == nil {
 		return nil
@@ -57,11 +63,13 @@ func runCmd(cmd tea.Cmd) []tea.Msg {
 			}
 			return out
 		}
-		if msg == nil {
+		// Cursor blinks (possibly wrapped for a workspace) re-arm forever
+		// while an input has focus.
+		if msg == nil || strings.Contains(fmt.Sprintf("%#v", msg), "cursor.") {
 			return nil
 		}
 		return []tea.Msg{msg}
-	case <-time.After(30 * time.Millisecond):
+	case <-time.After(cmdTimeout):
 		return nil
 	}
 }
@@ -98,6 +106,9 @@ func newModel(t *testing.T, opts Options, w, h int) Model {
 	if opts.Checker == nil {
 		opts.Checker = fakeCheck
 	}
+	if opts.OpenSQL == nil {
+		opts.OpenSQL = newFakes(nil).open
+	}
 	m := New(opts)
 	// Run the initial checks.
 	for _, msg := range runCmd(m.Init()) {
@@ -117,30 +128,33 @@ func openByFilter(t *testing.T, m Model, name string) Model {
 }
 
 func TestOpenWorkspaceTabsPerKind(t *testing.T) {
-	cases := map[string][]string{
-		"orders-prod":  {"Tables", "Query", "Activity", "Info"},
-		"local-mysql":  {"Tables", "Query", "Activity", "Info"},
-		"billing-dev":  {"Tables", "Query", "Activity", "Info"},
-		"redis-local":  {"Keys", "Console", "Activity", "Info"},
-		"events-stage": {"Topics", "Messages", "Groups", "Brokers"},
+	cases := map[string]struct {
+		tabs []string
+		body string
+	}{
+		"orders-prod":  {[]string{"Tables", "Query", "Activity", "Info"}, "public · 5 tables"},
+		"local-mysql":  {[]string{"Tables", "Query", "Activity", "Info"}, "app · 5 tables"},
+		"billing-dev":  {[]string{"Tables", "Query", "Activity", "Info"}, "app · 5 tables"},
+		"redis-local":  {[]string{"Keys", "Console", "Activity", "Info"}, "coming in M6"},
+		"events-stage": {[]string{"Topics", "Messages", "Groups", "Brokers"}, "coming in M4"},
 	}
-	for name, tabs := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			m := openByFilter(t, newModel(t, Options{}, 120, 30), name)
 			if m.ActiveWorkspace() != name {
 				t.Fatalf("active = %q", m.ActiveWorkspace())
 			}
-			if got := m.Workspace(name).Tabs(); strings.Join(got, ",") != strings.Join(tabs, ",") {
+			if got := m.Workspace(name).Tabs(); strings.Join(got, ",") != strings.Join(tc.tabs, ",") {
 				t.Fatalf("tabs = %v", got)
 			}
 			v := view(m)
-			for i, tab := range tabs {
+			for i, tab := range tc.tabs {
 				if !strings.Contains(v, string(rune('1'+i))+" "+tab) {
 					t.Errorf("header lacks tab %q:\n%s", tab, v)
 				}
 			}
-			if !strings.Contains(v, "coming in M2+") {
-				t.Errorf("placeholder text missing:\n%s", v)
+			if !strings.Contains(v, tc.body) {
+				t.Errorf("body lacks %q:\n%s", tc.body, v)
 			}
 
 			m = drive(t, m, keyMsg("h"))
@@ -417,10 +431,23 @@ func TestViewFitsTerminal(t *testing.T) {
 	for _, sz := range sizes {
 		w, h := sz[0], sz[1]
 		m := newModel(t, Options{}, w, h)
+		tables := drive(t, openByFilter(t, m, "orders-prod"), keyMsg("j"), keyMsg("j"))
+		data := drive(t, tables, keyMsg("enter"), keyMsg("n"))
 		screens := map[string]Model{
 			"home":           m,
 			"home+help":      drive(t, m, keyMsg("?")),
-			"workspace":      openByFilter(t, m, "orders-prod"),
+			"tables":         tables,
+			"tables+help":    drive(t, tables, keyMsg("?")),
+			"tables+nopanel": drive(t, tables, keyMsg("v")),
+			"tables+filter":  drive(t, tables, keyMsg("/"), keyMsg("o")),
+			"all schemas":    drive(t, tables, keyMsg("s")),
+			"data":           data,
+			"data+columns":   drive(t, data, keyMsg("down"), tea.KeyMsg{Type: tea.KeyRight}, tea.KeyMsg{Type: tea.KeyRight}),
+			"data+help":      drive(t, data, keyMsg("?")),
+			"record":         drive(t, data, keyMsg("enter")),
+			"ddl":            drive(t, tables, keyMsg("d")),
+			"mysql tables":   openByFilter(t, m, "billing-dev"),
+			"placeholder":    drive(t, tables, keyMsg("4")),
 			"workspace+help": drive(t, openByFilter(t, m, "cache-prod"), keyMsg("?")),
 		}
 		for name, s := range screens {
