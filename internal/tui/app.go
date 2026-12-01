@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"time"
@@ -56,6 +57,14 @@ type Options struct {
 	Log *slog.Logger
 	// Theme overrides the default theme.
 	Theme *theme.Theme
+	// HomeDir is the user's home directory: ~ in export paths, the
+	// default export directory ~/Downloads. "" leaves paths relative.
+	HomeDir string
+	// StateDir holds query history (<StateDir>/history/<conn>.sql),
+	// normally ~/.local/state/lode. "" keeps history in memory only.
+	StateDir string
+	// Now is the clock for default export file names; time.Now when nil.
+	Now func() time.Time
 }
 
 // Model is the root Bubble Tea model.
@@ -77,6 +86,20 @@ type Model struct {
 }
 
 type editorDoneMsg struct{ err error }
+
+// editorReadyMsg says the config file exists (or could not be created) and
+// the editor may start.
+type editorReadyMsg struct {
+	path string
+	err  error
+}
+
+// configLoadedMsg carries a config read from disk by a command (file I/O
+// never runs in Update).
+type configLoadedMsg struct {
+	cfg  *config.Config
+	note string
+}
 
 type copyDoneMsg struct {
 	text string
@@ -159,17 +182,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case home.ReloadMsg:
-		return m, m.reload("reloaded config")
+		return m, m.loadConfig("reloaded config")
+
+	case configLoadedMsg:
+		return m, m.reload(msg.cfg, msg.note)
 
 	case home.EditConfigMsg:
 		return m, m.editConfig()
+
+	case editorReadyMsg:
+		if msg.err != nil {
+			m.home.SetMessage("cannot create config: "+msg.err.Error(), true)
+			return m, nil
+		}
+		return m, tea.ExecProcess(m.opts.Editor(msg.path), func(err error) tea.Msg { return editorDoneMsg{err: err} })
 
 	case editorDoneMsg:
 		if msg.err != nil {
 			m.home.SetMessage("editor: "+msg.err.Error(), true)
 			return m, nil
 		}
-		return m, m.reload("config saved")
+		return m, m.loadConfig("config saved")
 
 	case home.CopyMsg:
 		return m, m.copy(msg.Text)
@@ -328,11 +361,20 @@ func (m *Model) newWorkspace(c config.Connection, tab int) *workspace.Model {
 func (m *Model) content(c config.Connection) ([]workspace.Tab, workspace.Closer) {
 	k := backend.KindOf(c.Type)
 	if k == backend.KindSQL {
+		q := sqlws.QueryOptions{
+			RowLimit: m.home.Config().Defaults.QueryRowLimit,
+			Home:     m.opts.HomeDir,
+			Now:      m.opts.Now,
+		}
+		if m.opts.StateDir != "" {
+			q.HistoryDir = filepath.Join(m.opts.StateDir, "history")
+		}
 		return sqlws.New(sqlws.Options{
 			Theme:   m.theme,
 			Conn:    c,
 			Open:    m.opts.OpenSQL,
 			Timeout: m.home.Config().Defaults.Timeout,
+			Query:   q,
 		})
 	}
 	return workspace.Placeholders(m.theme, k), nil
@@ -345,9 +387,14 @@ func sameConn(a, b config.Connection) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-func (m *Model) reload(msg string) tea.Cmd {
-	oldTimeout := m.home.Config().Defaults.Timeout
-	cfg := m.opts.Reload(m.home.Config().Path)
+// loadConfig reads the config file in a command; reload applies it.
+func (m *Model) loadConfig(note string) tea.Cmd {
+	load, path := m.opts.Reload, m.home.Config().Path
+	return func() tea.Msg { return configLoadedMsg{cfg: load(path), note: note} }
+}
+
+func (m *Model) reload(cfg *config.Config, msg string) tea.Cmd {
+	old := m.home.Config().Defaults
 	cmds := []tea.Cmd{m.home.SetConfig(cfg)}
 	for name, ws := range m.workspaces {
 		c, ok := cfg.Lookup(name)
@@ -359,9 +406,10 @@ func (m *Model) reload(msg string) tea.Cmd {
 			if m.active == name {
 				m.active = ""
 			}
-		case !sameConn(ws.Conn(), *c) || cfg.Defaults.Timeout != oldTimeout:
-			// Changed (URL, password source, env, request timeout, …):
-			// fresh tabs that reconnect lazily; the old backend is closed.
+		case !sameConn(ws.Conn(), *c) || cfg.Defaults.Timeout != old.Timeout || cfg.Defaults.QueryRowLimit != old.QueryRowLimit:
+			// Changed (URL, password source, env, request timeout, row
+			// limit, …): fresh tabs that reconnect lazily; the old backend
+			// is closed.
 			tabs, closer := m.content(*c)
 			cmds = append(cmds, ws.Reset(*c, tabs, closer))
 			m.log.Debug("workspace reset after config change", "conn", name)
@@ -381,11 +429,10 @@ func (m *Model) editConfig() tea.Cmd {
 		return nil
 	}
 	path := m.home.Config().Path
-	if _, err := config.EnsureFile(path); err != nil {
-		m.home.SetMessage("cannot create config: "+err.Error(), true)
-		return nil
+	return func() tea.Msg {
+		_, err := config.EnsureFile(path)
+		return editorReadyMsg{path: path, err: err}
 	}
-	return tea.ExecProcess(m.opts.Editor(path), func(err error) tea.Msg { return editorDoneMsg{err: err} })
 }
 
 // View implements tea.Model.

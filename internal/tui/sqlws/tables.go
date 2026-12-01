@@ -46,17 +46,20 @@ type Options struct {
 	Conn  config.Connection
 	// Open opens the backend (resolving the password); called lazily.
 	Open OpenFunc
-	// Timeout bounds every request (defaults.timeout).
+	// Timeout bounds every request (defaults.timeout) except the Query
+	// tab's statements.
 	Timeout time.Duration
+	// Query configures the Query tab.
+	Query QueryOptions
 }
 
-// New returns the SQL workspace tabs — Tables, and placeholders for Query
-// (M3), Activity and Info (M7) — and the closer of the shared backend.
+// New returns the SQL workspace tabs — Tables, Query, and placeholders
+// for Activity and Info (M7) — and the closer of the shared backend.
 func New(o Options) ([]workspace.Tab, workspace.Closer) {
 	sess := NewSession(o.Conn, o.Open, o.Timeout)
 	return []workspace.Tab{
 		NewTables(o.Theme, o.Conn, sess),
-		workspace.NewPlaceholder(o.Theme, "Query", "coming in M3"),
+		NewQuery(o.Theme, o.Conn, sess, o.Query),
 		workspace.NewPlaceholder(o.Theme, "Activity", "coming in M7"),
 		workspace.NewPlaceholder(o.Theme, "Info", "coming in M7"),
 	}, sess.Close
@@ -117,6 +120,7 @@ type Tables struct {
 	details  map[string]detail
 	descSlot slot
 	descSeq  int
+	descKey  string // table the running describe is for
 
 	stack []subview
 
@@ -236,10 +240,12 @@ func (t *Tables) Cancel() bool {
 			t.list.SetEmpty("cancelled")
 		}
 	}
-	if k := t.list.SelectedKey(); t.descSlot.stop() && k != "" {
+	if t.descSlot.stop() && t.descKey != "" {
+		// Marks the table the request was for, which is not necessarily
+		// the selected one: the selection may have moved meanwhile.
 		// Shown in the side panel; selecting the row again retries.
 		cancelled = true
-		t.details[k] = detail{err: errCancelled}
+		t.details[t.descKey] = detail{err: errCancelled}
 	}
 	if cancelled {
 		t.setNote("cancelled — r retries", false)
@@ -551,7 +557,7 @@ func (t *Tables) listTitle() string {
 	if t.list.Len() != n {
 		count = fmt.Sprintf("%d of %s", t.list.Len(), count)
 	}
-	title := t.ns + " · " + count
+	title := t.nsLabel() + " · " + count
 	if t.showSystem {
 		title += " · system shown"
 	}
@@ -588,6 +594,7 @@ func (t *Tables) describeSelected() tea.Cmd {
 		return nil
 	}
 	ctx, gen := t.descSlot.start()
+	t.descKey = k
 	sess := t.sess
 	return func() tea.Msg {
 		msg := describeMsg{gen: gen, key: k}
@@ -760,7 +767,7 @@ func (t *Tables) openData() tea.Cmd {
 	}
 	v := newDataView(t, tb)
 	t.push(v)
-	return v.load(sqldb.PageCursor{}, pageReload)
+	return v.load(sqldb.PageCursor{}, 1)
 }
 
 func (t *Tables) openDDL() tea.Cmd {
