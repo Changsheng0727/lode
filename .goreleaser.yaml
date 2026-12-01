@@ -1,0 +1,66 @@
+# goreleaser v2 config for lode (SPEC §3 Release row). See
+# docs/releasing.md: a `v*` tag runs .github/workflows/release.yml, which
+# runs this; `make release-snapshot` builds the same artifacts locally
+# into dist/ without publishing anything.
+version: 2
+
+project_name: lode
+
+before:
+  hooks:
+    # lode(1) from the CLI's own definitions (tools/genman), dated with
+    # the commit so the archives are reproducible.
+    - go run ./tools/genman -o manpages/lode.1.gz -version {{ .Version }} -date {{ .CommitDate }}
+
+builds:
+  - id: lode
+    main: ./cmd/lode
+    binary: lode
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    # The Makefile's ldflags: version, short commit, date (YYYY-MM-DD; the
+    # commit's, so a rebuild of the tag gives the same binary).
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .ShortCommit }} -X main.date={{ slice .CommitDate 0 10 }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    # The four release platforms (SPEC §3).
+    goos: [darwin, linux]
+    goarch: [arm64, amd64]
+
+archives:
+  - id: lode
+    ids: [lode]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      # Picked up once the repository has a licence (docs/releasing.md).
+      - LICENSE*
+      - src: manpages/lode.1.gz
+        dst: manpages
+        strip_parent: true
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot-{{ .ShortCommit }}"
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+
+release:
+  # owner / name come from the git remote (aurelius15/lode).
+  prerelease: auto
+  draft: false
+
+# No Homebrew cask: the repository is private, and Homebrew downloads
+# release assets anonymously (404). Formula/lode.rb in this repository
+# builds from source over SSH instead (docs/releasing.md).

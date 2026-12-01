@@ -1,6 +1,7 @@
 BINARY   := lode
 PKG      := ./cmd/lode
-VERSION  ?= $(shell git describe --tags --dirty 2>/dev/null || echo dev)
+# Tag without its "v" (v0.1.0 → 0.1.0), as goreleaser's {{ .Version }}.
+VERSION  ?= $(or $(patsubst v%,%,$(shell git describe --tags --dirty 2>/dev/null)),dev)
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 DATE     ?= $(shell date -u +%Y-%m-%d)
 LDFLAGS  := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
@@ -12,10 +13,17 @@ COMPOSE  := $(shell docker compose version >/dev/null 2>&1 && echo "docker compo
 export CGO_ENABLED := 0
 export LODE_TEST_PASSWORD ?= lode-test
 
-.PHONY: build test lint it it-up it-down it-logs seed clean ci tidy vet race cross vuln
+.PHONY: build install test lint it it-up it-down it-logs seed clean ci tidy vet race cross vuln man release-check release-snapshot release-dry demo
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o $(BINARY) $(PKG)
+
+# The binary and lode(1) under PREFIX (e.g. `make install PREFIX=~/.local`).
+PREFIX ?= /usr/local
+install: build
+	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/man/man1
+	install -m 0755 $(BINARY) $(DESTDIR)$(PREFIX)/bin/$(BINARY)
+	go run ./tools/genman -o $(DESTDIR)$(PREFIX)/share/man/man1/lode.1 -version $(VERSION) -date $(DATE)
 
 test:
 	go test ./...
@@ -23,8 +31,9 @@ test:
 lint:
 	golangci-lint run ./...
 
-# Everything CI checks except the integration tests (`make it`).
-ci: tidy vet lint test race build cross vuln
+# Everything CI checks except the integration tests (`make it`); the
+# goreleaser check and snapshot only when goreleaser is installed.
+ci: tidy vet lint test race build cross vuln release-dry
 
 # Fails if go.mod / go.sum are not tidy.
 tidy:
@@ -46,6 +55,33 @@ cross:
 
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+# lode(1), generated from the CLI's own definitions (tools/genman); not
+# committed: the release build generates it too.
+man:
+	go run ./tools/genman -o manpages/lode.1.gz -version $(VERSION) -date $(DATE)
+
+# goreleaser (https://goreleaser.com, v2): validate .goreleaser.yaml, or
+# build every archive and the checksums into dist/
+# without publishing anything.
+release-check:
+	goreleaser check
+
+release-snapshot:
+	goreleaser release --snapshot --clean
+
+# Both, when goreleaser is installed (CI's cross job always runs them).
+release-dry:
+	@if command -v goreleaser >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory release-check release-snapshot; \
+	else \
+		echo "goreleaser not installed (brew install goreleaser): skipping release-check release-snapshot"; \
+	fi
+
+# The README's GIF (docs/demo.gif) from docs/demo.tape: needs vhs
+# (brew install vhs) and the seeded services; ./lode runs on PATH.
+demo: build seed
+	PATH="$(CURDIR):$$PATH" vhs docs/demo.tape
 
 # Integration tests against the seeded services in testdata/docker-compose.yml.
 it: seed
@@ -77,4 +113,4 @@ it-logs:
 	$(COMPOSE) logs --no-color --tail 200
 
 clean:
-	rm -f $(BINARY)
+	rm -rf $(BINARY) dist manpages
