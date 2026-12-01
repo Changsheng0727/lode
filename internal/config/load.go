@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
 	"github.com/goccy/go-yaml/ast"
@@ -70,6 +71,9 @@ func defaultDefaults() Defaults {
 		Timeout:       DefaultTimeout,
 		Refresh:       DefaultRefresh,
 		KafkaBuffer:   DefaultKafkaBuffer,
+
+		RedisScanLimit: DefaultRedisScanLimit,
+		RedisSeparator: DefaultRedisSeparator,
 	}
 }
 
@@ -79,7 +83,7 @@ func (c *Config) addFile(sev Severity, format string, args ...any) {
 
 var knownTopLevel = []string{"defaults", "connections"}
 
-var knownDefaults = []string{"query_row_limit", "timeout", "refresh", "kafka_buffer"}
+var knownDefaults = []string{"query_row_limit", "timeout", "refresh", "kafka_buffer", "redis_scan_limit", "redis_separator"}
 
 var knownConnection = []string{"name", "type", "url", "password", "env", "readonly", "mode", "brokers", "tls", "sasl"}
 
@@ -163,6 +167,20 @@ func (c *Config) parseDefaults(raw any) {
 			c.addFile(SeverityError, "defaults: kafka_buffer must be between 1 and %d", MaxKafkaBuffer)
 		} else {
 			c.Defaults.KafkaBuffer = d.KafkaBuffer
+		}
+	}
+	if _, set := m["redis_scan_limit"]; set {
+		if d.RedisScanLimit <= 0 || d.RedisScanLimit > MaxRedisScanLimit {
+			c.addFile(SeverityError, "defaults: redis_scan_limit must be between 1 and %d", MaxRedisScanLimit)
+		} else {
+			c.Defaults.RedisScanLimit = d.RedisScanLimit
+		}
+	}
+	if _, set := m["redis_separator"]; set {
+		if d.RedisSeparator == "" || utf8.RuneCountInString(d.RedisSeparator) > 8 {
+			c.addFile(SeverityError, "defaults: redis_separator must be 1 to 8 characters")
+		} else {
+			c.Defaults.RedisSeparator = d.RedisSeparator
 		}
 	}
 	setDuration := func(key string, v time.Duration, dst *time.Duration) {
