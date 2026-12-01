@@ -77,15 +77,18 @@ type Browser interface {
 }
 
 // SQL is a SQL backend. Milestones extend it with further interfaces
-// (M3: Querier; M7: Info, Activity, Cancel) without changing Browser.
+// (M3: Querier; M7: Admin — Activity, Cancel, Info) without changing
+// Browser.
 type SQL interface {
 	Browser
 	Querier
+	Admin
 	Close() error
 }
 
-// closeWait bounds how long Close waits for running statements to finish
-// their cancellation (a MySQL KILL QUERY needs the pool).
+// closeWait bounds how long Close waits for running statements (Query and
+// the Browser reads) to finish their cancellation (a MySQL KILL QUERY
+// needs the pool).
 const closeWait = 2 * time.Second
 
 // DB is an open SQL connection pool. It implements SQL.
@@ -97,7 +100,7 @@ type DB struct {
 	readOnly  bool
 
 	mu      sync.Mutex
-	running int           // Query calls in progress
+	running int           // Query calls and Browser reads in progress
 	closing bool          // Close was called
 	drained chan struct{} // closed when running drops to 0 during Close
 }

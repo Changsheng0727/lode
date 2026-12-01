@@ -1,8 +1,9 @@
 // Package redisws is the Redis workspace (SPEC §6.5): the Keys tab (SCAN
-// browsing, tree view, type-aware side panel and value view) and the
-// Console (redis-cli-like, with flag checks and pub/sub). The tabs share
-// one lazily opened backend and depend only on the redis.Redis interface.
-// Browsing never sends KEYS.
+// browsing, tree view, type-aware side panel and value view), the Console
+// (redis-cli-like, with flag checks and pub/sub), Activity (clients,
+// slowlog, latency, kill) and Info (INFO, cluster topology, big keys). The
+// tabs share one lazily opened backend and depend only on the redis.Redis
+// interface. Browsing never sends KEYS.
 package redisws
 
 import (
@@ -67,11 +68,15 @@ type Options struct {
 	// HistoryDir holds console history (<dir>/<conn>.redis); "" keeps it
 	// in memory.
 	HistoryDir string
-	// Log receives debug events: console command names only, never their
-	// arguments. Nil discards them.
+	// Log receives debug events: console command names, activity refresh
+	// failures, client kills and big keys runs — never arguments, key or
+	// client names. Nil discards them.
 	Log *slog.Logger
 	// Now is the clock (subscription message times); time.Now when nil.
 	Now func() time.Time
+	// Refresh is the Activity tab's auto-refresh interval
+	// (defaults.refresh).
+	Refresh time.Duration
 }
 
 // shared is the workspace state both tabs see: the selected database.
@@ -96,8 +101,8 @@ func (s *shared) setDB(db int) {
 	}
 }
 
-// New returns the Redis workspace tabs — Keys, Console and placeholders
-// for Activity and Info (M7) — and the closer of the shared backend.
+// New returns the Redis workspace tabs — Keys, Console, Activity and Info
+// — and the closer of the shared backend.
 func New(o Options) ([]workspace.Tab, workspace.Closer) {
 	if o.ScanLimit <= 0 {
 		o.ScanLimit = config.DefaultRedisScanLimit
@@ -111,6 +116,9 @@ func New(o Options) ([]workspace.Tab, workspace.Closer) {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
+	if o.Refresh <= 0 {
+		o.Refresh = config.DefaultRefresh
+	}
 	sess := session.New(o.Conn, o.Open, o.Timeout)
 	sh := &shared{cluster: o.Conn.IsCluster(), db: o.Conn.RedisDB()}
 	if sh.cluster {
@@ -119,8 +127,8 @@ func New(o Options) ([]workspace.Tab, workspace.Closer) {
 	return []workspace.Tab{
 		NewKeys(o, sess, sh),
 		NewConsole(o, sess, sh),
-		workspace.NewPlaceholder(o.Theme, "Activity", "coming in M7"),
-		workspace.NewPlaceholder(o.Theme, "Info", "coming in M7"),
+		NewActivity(o, sess),
+		NewInfo(o, sess, sh),
 	}, sess.Close
 }
 

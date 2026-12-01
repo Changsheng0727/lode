@@ -1,13 +1,14 @@
 // Package sqlws is the SQL workspace (SPEC §6.4) for Postgres, MySQL and
-// MariaDB: the Tables tab with its Data, record and DDL views. The tabs
-// share one lazily opened backend (Session) and depend only on the
-// sqldb.SQL interface.
+// MariaDB: Tables (with its Data, record and DDL views), Query, Activity
+// and Info. The tabs share one lazily opened backend (Session) and depend
+// only on the sqldb.SQL interface.
 package sqlws
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -52,17 +53,29 @@ type Options struct {
 	Timeout time.Duration
 	// Query configures the Query tab.
 	Query QueryOptions
+	// Refresh is the Activity tab's auto-refresh interval
+	// (defaults.refresh).
+	Refresh time.Duration
+	// Log receives debug events (connection name and action only, never
+	// secrets). Nil discards them.
+	Log *slog.Logger
 }
 
-// New returns the SQL workspace tabs — Tables, Query, and placeholders
-// for Activity and Info (M7) — and the closer of the shared backend.
+// New returns the SQL workspace tabs — Tables, Query, Activity and Info —
+// and the closer of the shared backend.
 func New(o Options) ([]workspace.Tab, workspace.Closer) {
+	if o.Refresh <= 0 {
+		o.Refresh = config.DefaultRefresh
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
 	sess := NewSession(o.Conn, o.Open, o.Timeout)
 	return []workspace.Tab{
 		NewTables(o.Theme, o.Conn, sess),
 		NewQuery(o.Theme, o.Conn, sess, o.Query),
-		workspace.NewPlaceholder(o.Theme, "Activity", "coming in M7"),
-		workspace.NewPlaceholder(o.Theme, "Info", "coming in M7"),
+		NewActivity(o, sess),
+		NewInfo(o, sess),
 	}, sess.Close
 }
 
@@ -388,10 +401,14 @@ func (t *Tables) Hints() []components.Hint {
 		return []components.Hint{{Key: "enter", Desc: "apply"}, {Key: "esc", Desc: "clear"}, {Key: "↑↓", Desc: "move"}}
 	}
 	return []components.Hint{
-		{Key: "enter", Desc: "preview"}, {Key: "d", Desc: "DDL"}, {Key: "s", Desc: t.nsWord},
+		{Key: "enter", Desc: "preview"}, {Key: "d", Desc: "DDL"}, {Key: "u", Desc: "usql"}, {Key: "s", Desc: t.nsWord},
 		{Key: "a", Desc: "system " + t.nsWord + "s"}, {Key: "y", Desc: "copy name"},
 	}
 }
+
+// Handoff implements workspace.Handoffer: `u` opens usql on the
+// connection (SPEC §6.7).
+func (t *Tables) Handoff() workspace.HandoffMsg { return workspace.HandoffMsg{} }
 
 // Help implements workspace.Tab.
 func (t *Tables) Help() []components.HelpSection {

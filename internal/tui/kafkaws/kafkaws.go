@@ -1,5 +1,6 @@
 // Package kafkaws is the Kafka workspace (SPEC §6.6): the Topics,
-// Messages and Groups tabs, the produce form and the offset reset wizard.
+// Messages, Groups and Brokers tabs, the produce form and the offset reset
+// wizard.
 // The tabs share one lazily opened backend and depend only on the
 // kafka.Kafka interface. Browsing never joins a consumer group (see
 // package kafka); only the reset wizard commits offsets.
@@ -7,6 +8,7 @@ package kafkaws
 
 import (
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/aurelius15/lode/internal/backend/kafka"
 	"github.com/aurelius15/lode/internal/config"
 	"github.com/aurelius15/lode/internal/decode"
+	"github.com/aurelius15/lode/internal/handoff"
 	"github.com/aurelius15/lode/internal/tui/session"
 	"github.com/aurelius15/lode/internal/tui/theme"
 	"github.com/aurelius15/lode/internal/tui/workspace"
@@ -49,7 +52,7 @@ type Options struct {
 	Timeout time.Duration
 	// BufferSize is the Messages tab's ring buffer (defaults.kafka_buffer).
 	BufferSize int
-	// Refresh is the Groups tab's auto-refresh interval
+	// Refresh is the Groups and Brokers tabs' auto-refresh interval
 	// (defaults.refresh).
 	Refresh time.Duration
 	// ExportDir is where exports go by default (~/Downloads).
@@ -59,10 +62,13 @@ type Options struct {
 	// Now is the clock (time column, export file names); time.Now when
 	// nil.
 	Now func() time.Time
+	// Log receives debug events (connection name and action only, never
+	// secrets). Nil discards them.
+	Log *slog.Logger
 }
 
-// New returns the Kafka workspace tabs — Topics, Messages, Groups and a
-// placeholder for Brokers (M7) — and the closer of the shared backend.
+// New returns the Kafka workspace tabs — Topics, Messages, Groups and
+// Brokers — and the closer of the shared backend.
 func New(o Options) ([]workspace.Tab, workspace.Closer) {
 	if o.BufferSize <= 0 {
 		o.BufferSize = config.DefaultKafkaBuffer
@@ -73,6 +79,9 @@ func New(o Options) ([]workspace.Tab, workspace.Closer) {
 	if o.Refresh <= 0 {
 		o.Refresh = config.DefaultRefresh
 	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
 	sess := session.New(o.Conn, o.Open, o.Timeout)
 	msgs := NewMessages(o, sess)
 	topics := NewTopics(o, sess, msgs)
@@ -81,7 +90,7 @@ func New(o Options) ([]workspace.Tab, workspace.Closer) {
 		topics,
 		msgs,
 		NewGroups(o, sess),
-		workspace.NewPlaceholder(o.Theme, "Brokers", "coming in M7"),
+		NewBrokers(o, sess),
 	}, sess.Close
 }
 
@@ -96,6 +105,13 @@ func errText(err error) string {
 
 // errCancelled marks loads the user cancelled.
 var errCancelled = errors.New("cancelled — r retries")
+
+// kcatCmd asks the app to hand the terminal to kcat on a topic, partition
+// and start position (SPEC §6.7).
+func kcatCmd(topic string, partition int32, start kafka.Start) tea.Cmd {
+	spec := handoff.KcatSpec{Topic: topic, Partition: partition, Start: start}
+	return func() tea.Msg { return workspace.HandoffMsg{Kcat: &spec} }
+}
 
 func copyCmd(s string) tea.Cmd {
 	return func() tea.Msg { return workspace.CopyMsg{Text: s} }

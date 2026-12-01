@@ -61,7 +61,9 @@ func TestIntegrationRedisWorkspaces(t *testing.T) {
 			requireView(t, m, "big:hash · ", " of 12,000 loaded")
 			m = drive(t, m, keyMsg("esc"), keyMsg("esc"))
 			// The tree groups the keys (opened down to the selected one).
-			m = drive(t, m, keyMsg("t"))
+			// Which key is selected depends on SCAN order; jump to the top
+			// so the branch rows are on screen whichever it is.
+			m = drive(t, m, keyMsg("t"), keyMsg("g"))
 			requireView(t, m, "· tree", "− ", "+ ", "  (")
 			// The stream and its consumer group.
 			m = drive(t, m, keyMsg("t"), keyMsg("/"))
@@ -69,8 +71,8 @@ func TestIntegrationRedisWorkspaces(t *testing.T) {
 			m = drive(t, m, keyMsg("enter"))
 			requireView(t, m, "stream · 1,000 entries", "lode-seed-workers", "60", "900")
 			// The Console.
-			m = drive(t, m, keyMsg("2"), paste("HGETALL user:1:session"), keyMsg("enter"))
-			requireView(t, m, `"user_id" => "1"`, `"device" => "android"`)
+			m = drive(t, m, keyMsg("2"), paste("HGETALL user:3:session"), keyMsg("enter"))
+			requireView(t, m, `"user_id" => "3"`, `"device" => "ios"`)
 			m = drive(t, m, paste("KEYS *"), keyMsg("enter"))
 			requireView(t, m, "(refused) KEYS is blocked")
 		})
