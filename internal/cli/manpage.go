@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -63,6 +64,11 @@ func ManPage(version, date string) string {
 	m.example(config.Template)
 	m.para("Connection fields:")
 	for _, f := range configFields {
+		m.tp(bold(f[0]))
+		m.text(f[1])
+	}
+	m.para("Defaults:")
+	for _, f := range configDefaults {
 		m.tp(bold(f[0]))
 		m.text(f[1])
 	}
@@ -147,6 +153,26 @@ var configFields = [][2]string{
 	{"env", "local, dev, stage or prod: colours the header; prod is read-only by default."},
 	{"readonly", "true or false; overrides the env default."},
 	{"mode", "Redis: standalone (default) or cluster (the URL host is the seed node)."},
+}
+
+// configDefaults documents the defaults: keys (SPEC §4). The numbers are
+// built from the config constants so they cannot drift from the code.
+var configDefaults = [][2]string{
+	{"query_row_limit", fmt.Sprintf("Rows a Query result keeps. Default %s; must be positive.", thousands(config.DefaultQueryRowLimit))},
+	{"timeout", fmt.Sprintf("Connecting and every request, except Query statements. Default %s; must be a positive duration.", config.DefaultTimeout)},
+	{"refresh", fmt.Sprintf("Activity, Groups and Brokers auto-refresh. Default %s; must be a positive duration.", config.DefaultRefresh)},
+	{"kafka_buffer", fmt.Sprintf("Messages kept by the Kafka Messages tab. Default %s; between 1 and %s.", thousands(config.DefaultKafkaBuffer), thousands(config.MaxKafkaBuffer))},
+	{"redis_scan_limit", fmt.Sprintf("Keys one Redis Keys search loads before asking to scan more. Default %s; between 1 and %s.", thousands(config.DefaultRedisScanLimit), thousands(config.MaxRedisScanLimit))},
+	{"redis_separator", fmt.Sprintf("Groups Redis keys in the tree view. Default %q; 1 to 8 characters.", config.DefaultRedisSeparator)},
+}
+
+// thousands formats a non-negative n with separators: 1,000.
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 // passwordSources documents the password sources (SPEC §4).
