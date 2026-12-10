@@ -45,6 +45,11 @@ func TestManPage(t *testing.T) {
 	for _, ty := range config.Types {
 		want = append(want, string(ty))
 	}
+	for _, k := range config.DefaultsKeys {
+		if !strings.Contains(page, `\fB`+k+`\fR`) {
+			t.Errorf("man page misses default %q", k)
+		}
+	}
 	for _, c := range Commands {
 		want = append(want, esc(c.Detail))
 	}
